@@ -28,8 +28,10 @@ import {
 	listRecentMessages,
 	getWelcomeEmailCopy,
 	sendMemberEmail,
-	validateWelcomeEmailCopy,
+	sendEmailPreview,
+	validateEmailCopy,
 	CC_EMAIL,
+	PREVIEW_EMAIL,
 	REPLY_TO_EMAIL
 } from '$lib/server/messaging.js';
 import { WELCOME_EMAIL_SETTING_KEYS } from '$lib/constants.js';
@@ -67,7 +69,7 @@ export async function load({ locals }) {
 		recipients,
 		recentMessages,
 		welcomeEmail: await getWelcomeEmailCopy(settings),
-		messaging: { cc: CC_EMAIL, replyTo: REPLY_TO_EMAIL }
+		messaging: { cc: CC_EMAIL, previewTo: PREVIEW_EMAIL, replyTo: REPLY_TO_EMAIL }
 	};
 }
 
@@ -225,11 +227,22 @@ export const actions = {
 		}
 	},
 
+	sendMessagePreview: async ({ request, locals }) => {
+		requireAdmin(locals);
+		const fd = await request.formData();
+		try {
+			await sendEmailPreview({ subject: fd.get('subject'), body: fd.get('body') });
+			return ok(`Preview queued for ${PREVIEW_EMAIL}.`);
+		} catch (err) {
+			return fail(err?.status === 502 ? 502 : 400, { error: err.message });
+		}
+	},
+
 	saveWelcomeEmail: async ({ request, locals }) => {
 		requireAdmin(locals);
 		const fd = await request.formData();
 		try {
-			const copy = validateWelcomeEmailCopy({
+			const copy = validateEmailCopy({
 				subject: fd.get('subject'),
 				body: fd.get('body')
 			});

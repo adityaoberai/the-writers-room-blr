@@ -37,7 +37,7 @@
 	let recipientFilter = $state('');
 	let messageSubject = $state('');
 	let messageBody = $state('');
-	let sending = $state(false);
+	let sending = $state('');
 	const audienceOptions = $derived(
 		MEMBER_EMAIL_AUDIENCES.map((preset) => ({
 			...preset,
@@ -738,17 +738,18 @@
 		{#if tab === 'messages'}
 			<h2>Messages</h2>
 			<p class="muted">
-				Email members through Appwrite Messaging. Replies go to {data.messaging.replyTo}, and {data
-					.messaging.cc} is copied on every email.
+				Replies go to {data.messaging.replyTo}. Member emails copy {data.messaging.cc}.
 			</p>
 			<form
 				method="POST"
 				action="?/sendMessage"
 				class="grid grid-2 msg-grid"
-				use:enhance={({ cancel }) => {
+				use:enhance={({ action, cancel }) => {
+					const preview = action.searchParams.has('/sendMessagePreview');
 					if (
 						sending ||
-						(activeAudience &&
+						(!preview &&
+							activeAudience &&
 							!confirm(
 								`Send this email to ${recipientCount} members in “${activeAudience.label}”?`
 							))
@@ -756,17 +757,17 @@
 						cancel();
 						return;
 					}
-					sending = true;
+					sending = preview ? 'preview' : 'members';
 					return async ({ result, update }) => {
 						try {
 							await update({ reset: false });
-							if (result.type === 'success') {
+							if (!preview && result.type === 'success') {
 								messageSubject = '';
 								messageBody = '';
 								selected.clear();
 							}
 						} finally {
-							sending = false;
+							sending = '';
 						}
 					};
 				}}
@@ -864,15 +865,29 @@
 							bind:value={messageBody}></textarea>
 						<p class="hint">Use blank lines for new paragraphs. Web addresses become links.</p>
 					</div>
-					<button
-						class="btn btn-primary btn-sm"
-						type="submit"
-						disabled={sending || !recipientCount}
-					>
-						{sending
-							? 'Sending…'
-							: `Send to ${recipientCount} member${recipientCount === 1 ? '' : 's'}`}
-					</button>
+					<div class="actions">
+						<button
+							class="btn btn-primary btn-sm"
+							type="submit"
+							disabled={!!sending || !recipientCount}
+						>
+							{sending === 'members'
+								? 'Sending…'
+								: `Send to ${recipientCount} member${recipientCount === 1 ? '' : 's'}`}
+						</button>
+						<button
+							class="btn btn-secondary btn-sm"
+							type="submit"
+							formaction="?/sendMessagePreview"
+							aria-describedby="msg-preview-recipient"
+							disabled={!!sending}
+						>
+							{sending === 'preview' ? 'Sending preview…' : 'Send preview'}
+						</button>
+					</div>
+					<p id="msg-preview-recipient" class="muted small">
+						Preview goes to {data.messaging.previewTo}.
+					</p>
 				</div>
 			</form>
 
