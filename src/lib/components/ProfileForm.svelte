@@ -229,8 +229,12 @@
 	<div class="field checkbox">
 		<label class="check">
 			<input type="checkbox" name="is_public" checked={profile.is_public ?? true} />
-			<span>List my profile publicly in the member directory</span>
+			<span>Show my profile in the public directory when eligible</span>
 		</label>
+		<p class="hint">
+			Your profile and at least one piece of writing need admin approval before you appear in the
+			directory.
+		</p>
 		<p class="hint">You stay in control. Uncheck to keep your profile and links private.</p>
 	</div>
 

@@ -2,14 +2,18 @@ import { fail } from '@sveltejs/kit';
 import { requireAdmin } from '$lib/server/guards.js';
 import { getDashboardData } from '$lib/server/admin.js';
 import { getAllSettings, setSetting, parseJson } from '$lib/server/settings.js';
-import { setProfileListed, setFeatured } from '$lib/server/profiles.js';
+import {
+	moderateProfile,
+	setFeatured,
+	getAuthorsForUserIds,
+	listProfilesForModeration
+} from '$lib/server/profiles.js';
 import { setUserAdmin } from '$lib/server/users.js';
 import {
 	moderateSubmission,
 	listPublicSubmissions,
 	serializeSubmission
 } from '$lib/server/submissions.js';
-import { getAuthorsForUserIds } from '$lib/server/profiles.js';
 import { recomputeBadges } from '$lib/server/rewards.js';
 import { setFeedbackStatus } from '$lib/server/feedback.js';
 import {
@@ -39,12 +43,13 @@ const EDITABLE_SETTINGS = [
 
 export async function load({ locals }) {
 	requireAdmin(locals);
+	const profiles = listProfilesForModeration();
 	const [dashboard, settings, events, approved, recipients, recentMessages] = await Promise.all([
-		getDashboardData(),
+		getDashboardData(profiles),
 		getAllSettings(),
 		listAllEvents(),
 		listPublicSubmissions({ limit: 100 }),
-		listRecipients(),
+		listRecipients(profiles),
 		listRecentMessages()
 	]);
 	const authors = await getAuthorsForUserIds(approved.map((s) => s.user_id));
@@ -69,13 +74,18 @@ export async function load({ locals }) {
 const ok = (message) => ({ success: message });
 
 export const actions = {
-	setMemberListed: async ({ request, locals }) => {
+	moderateMember: async ({ request, locals }) => {
 		requireAdmin(locals);
 		const fd = await request.formData();
-		const listed = fd.get('listed') === 'true';
+		const status = String(fd.get('status'));
 		try {
-			await setProfileListed(String(fd.get('profile_id')), listed);
-			return ok(listed ? 'Member listed in the directory.' : 'Member unlisted.');
+			await moderateProfile(String(fd.get('profile_id')), status);
+			const message = {
+				approved: 'Member approved.',
+				rejected: 'Member rejected.',
+				pending: 'Member returned to review.'
+			};
+			return ok(message[status]);
 		} catch (err) {
 			return fail(400, { error: err.message });
 		}
@@ -197,8 +207,7 @@ export const actions = {
 		}
 	},
 
-	// One email to the chosen members (`user_id` repeated per recipient) or, with
-	// audience=all, to every non-suspended member. Sent through Appwrite Messaging.
+	// Send to selected users or resolve a saved audience through Appwrite Messaging.
 	sendMessage: async ({ request, locals }) => {
 		requireAdmin(locals);
 		const fd = await request.formData();

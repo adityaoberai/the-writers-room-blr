@@ -70,7 +70,7 @@
 		background: var(--paper);
 	}
 	.filter {
-		min-width: 150px;
+		min-width: min(100%, 150px);
 		flex: 0 1 180px;
 	}
 	.filter.search {
@@ -84,7 +84,7 @@
 		padding-bottom: 0.4rem;
 		font-size: 0.82rem;
 		color: var(--muted);
-		white-space: nowrap;
+		flex-wrap: wrap;
 	}
 	.clear {
 		background: none;
