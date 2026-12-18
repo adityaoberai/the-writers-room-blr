@@ -1,5 +1,11 @@
 /** Public member-profile aggregation, shared by the page load and /api/members/{id}. */
-import { getProfileById, serializeProfile, getAuthorsForUserIds } from './profiles.js';
+import {
+	getProfileById,
+	serializeProfile,
+	getAuthorsForUserIds,
+	isProfileListed,
+	isPublicApprovedProfile
+} from './profiles.js';
 import { listPublicSubmissionsByUser, serializeSubmission } from './submissions.js';
 import { withSubmissionPreviewImages } from './link-preview.js';
 import { getEarnedBadges } from './rewards.js';
@@ -8,20 +14,22 @@ import { getAppUser } from './users.js';
 /**
  * Returns the public view of a member, or `{ found:false }` / `{ visible:false }`.
  * Owners and admins can always view; everyone else needs the profile to be
- * public (member's choice) and listed (approved by an admin).
+ * public, approved by an admin, and backed by at least one approved piece.
  */
 export async function getMemberPublicData(profileId, { viewerId = null, isAdmin = false } = {}) {
 	const profile = await getProfileById(profileId);
 	if (!profile) return { found: false };
 
 	const isOwner = viewerId && profile.user_id === viewerId;
-	const surfaced = profile.is_public && profile.listed === true;
-	const visible = surfaced || isOwner || isAdmin;
-	if (!visible)
-		return { found: true, visible: false, profile: { display_name: profile.display_name } };
+	const canPreview = isOwner || isAdmin;
+	const hidden = { found: true, visible: false, profile: { display_name: profile.display_name } };
+	if (!canPreview && !isPublicApprovedProfile(profile)) return hidden;
 
-	const [subs, badges, appUser] = await Promise.all([
-		listPublicSubmissionsByUser(profile.user_id),
+	const subs = await listPublicSubmissionsByUser(profile.user_id);
+	const surfaced = isProfileListed(profile, subs.length > 0);
+	if (!canPreview && !surfaced) return hidden;
+
+	const [badges, appUser] = await Promise.all([
 		getEarnedBadges(profile.user_id),
 		getAppUser(profile.user_id)
 	]);
@@ -36,7 +44,7 @@ export async function getMemberPublicData(profileId, { viewerId = null, isAdmin 
 		listed: surfaced,
 		// Admins run the room, so they read as organizers on the public record.
 		profile: {
-			...serializeProfile(profile),
+			...serializeProfile(profile, { listed: surfaced }),
 			role: appUser?.role === 'admin' ? 'Organizer' : 'Member'
 		},
 		submissions,

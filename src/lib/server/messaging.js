@@ -2,10 +2,11 @@
  * Outbound email through Appwrite Messaging, delivered by the Resend provider.
  *
  *  - sendWelcomeEmail    one-off note when a member signs up for the first time
- *  - sendMemberEmail     admin dashboard: chosen members or every member
+ *  - sendMemberEmail     admin dashboard: chosen members or a member audience
+ *  - sendEmailPreview   send the current draft to the organiser
  *  - listRecentMessages  delivery history, read straight from Messaging
  *
- * Every email is CC'd to the organiser's inbox. The reply-to address lives on
+ * Member emails CC the organiser's inbox. The reply-to address lives on
  * the provider itself (see scripts/provision.mjs), so a plain reply also lands
  * there. Appwrite addresses CC by *target* id rather than by raw address, so
  * the CC inbox is an Auth user whose email target is looked up once per
@@ -15,7 +16,8 @@ import { env } from '$env/dynamic/private';
 import { adminMessaging, adminUsers, ID, Query } from './appwrite.js';
 import { listAllRows } from './data.js';
 import { getAllSettings } from './settings.js';
-import { displayNameOf } from './profiles.js';
+import { displayNameOf, listProfilesForModeration } from './profiles.js';
+import { MEMBER_EMAIL_AUDIENCES, membersInAudience } from '$lib/member-audiences.js';
 import { escapeHtml, requireString, ValidationError } from './validation.js';
 import {
 	CONTENT_TYPE_LABELS,
@@ -27,6 +29,7 @@ import {
 import { SITE, siteUrl } from '$lib/seo.js';
 
 export const CC_EMAIL = (env.MESSAGING_CC || MESSAGING.cc).trim().toLowerCase();
+export const PREVIEW_EMAIL = 'adityaoberai1@gmail.com';
 export const REPLY_TO_EMAIL = (env.MESSAGING_REPLY_TO || MESSAGING.replyTo).trim().toLowerCase();
 
 const SUBJECT_MAX = 200;
@@ -39,7 +42,7 @@ let ccTargetsPromise = null;
 /** Email target ids for the CC inbox. Cached per process; retried after a failure. */
 export function getCcTargetIds() {
 	if (!ccTargetsPromise) {
-		ccTargetsPromise = resolveCcTargets().catch((err) => {
+		ccTargetsPromise = resolveEmailTargets(CC_EMAIL).catch((err) => {
 			ccTargetsPromise = null;
 			console.error('[messaging] could not resolve the CC inbox target:', err?.message || err);
 			return [];
@@ -48,18 +51,22 @@ export function getCcTargetIds() {
 	return ccTargetsPromise;
 }
 
-async function resolveCcTargets() {
-	if (!CC_EMAIL) return [];
+async function resolveEmailTargets(email) {
+	if (!email) return [];
 	const users = adminUsers();
-	const found = await users.list({ queries: [Query.equal('email', CC_EMAIL), Query.limit(1)] });
+	const found = await users.list({ queries: [Query.equal('email', email), Query.limit(1)] });
 	let inbox = found.users?.[0];
 	if (!inbox) {
 		// Appwrite creates the email target together with the account.
-		inbox = await users.create({ userId: ID.unique(), email: CC_EMAIL, name: 'Community inbox' });
+		inbox = await users.create({ userId: ID.unique(), email, name: 'Community inbox' });
 	}
 
 	const emailTargets = (targets) =>
-		(targets ?? []).filter((t) => t.providerType === 'email' && !t.expired).map((t) => t.$id);
+		(targets ?? [])
+			.filter(
+				(t) => t.providerType === 'email' && !t.expired && t.identifier?.toLowerCase() === email
+			)
+			.map((t) => t.$id);
 
 	let ids = emailTargets(inbox.targets);
 	if (!ids.length) {
@@ -71,7 +78,7 @@ async function resolveCcTargets() {
 			userId: inbox.$id,
 			targetId: ID.unique(),
 			providerType: 'email',
-			identifier: CC_EMAIL
+			identifier: email
 		});
 		ids = [target.$id];
 	}
@@ -173,7 +180,7 @@ export async function getWelcomeEmailCopy(settings) {
 	};
 }
 
-export function validateWelcomeEmailCopy(input) {
+export function validateEmailCopy(input) {
 	return {
 		subject: requireString(input.subject, 'Subject', { max: SUBJECT_MAX }),
 		body: requireString(input.body, 'Message', { max: BODY_MAX })
@@ -233,20 +240,24 @@ export async function notifyNewSubmission(row, { authorName = '', authorEmail = 
 /* ---------- Admin messaging ---------- */
 
 /** Every member as an addressable recipient, named from their profile when they have one. */
-export async function listRecipients() {
-	const [users, profiles] = await Promise.all([
-		listAllRows(TABLES.users),
-		listAllRows(TABLES.profiles)
-	]);
-	const nameByUser = new Map(profiles.map((p) => [p.user_id, displayNameOf(p)]));
+export async function listRecipients(moderationProfiles = listProfilesForModeration()) {
+	const [users, profiles] = await Promise.all([listAllRows(TABLES.users), moderationProfiles]);
+	const profileByUser = new Map(profiles.map((p) => [p.user_id, p]));
 	return users
-		.map((u) => ({
-			user_id: u.$id,
-			email: u.email ?? '',
-			display_name: nameByUser.get(u.$id) || '',
-			status: u.status ?? 'active',
-			role: u.role ?? 'member'
-		}))
+		.map((u) => {
+			const profile = profileByUser.get(u.$id);
+			return {
+				user_id: u.$id,
+				email: u.email ?? '',
+				display_name: displayNameOf(profile?.profile),
+				status: u.status ?? 'active',
+				role: u.role ?? 'member',
+				listed: profile?.listed ?? false,
+				complete: profile?.complete ?? false,
+				moderation_status: profile?.moderation_status ?? 'pending',
+				has_submission: profile?.has_submission ?? false
+			};
+		})
 		.sort((a, b) =>
 			(a.display_name || a.email).localeCompare(b.display_name || b.email, undefined, {
 				sensitivity: 'base'
@@ -267,14 +278,9 @@ async function resolveMemberIds(userIds) {
 	return found;
 }
 
-/**
- * Send one email to chosen members (`audience: 'selected'` + `userIds`) or to
- * every non-suspended member (`audience: 'all'`). Returns the Messaging id and
- * the recipient count.
- */
+/** Send to selected member IDs or resolve a preset against current member data. */
 export async function sendMemberEmail({ subject, body, audience = 'selected', userIds = [] }) {
-	const cleanSubject = requireString(subject, 'Subject', { max: SUBJECT_MAX });
-	const text = requireString(body, 'Message', { max: BODY_MAX });
+	const draft = validateEmailCopy({ subject, body });
 
 	let recipients;
 	if (audience === 'all') {
@@ -284,11 +290,30 @@ export async function sendMemberEmail({ subject, body, audience = 'selected', us
 	} else if (audience === 'selected') {
 		recipients = await resolveMemberIds(userIds);
 	} else {
-		throw new ValidationError('Invalid audience.');
+		const preset = MEMBER_EMAIL_AUDIENCES.find(({ value }) => value === audience);
+		if (!preset) throw new ValidationError('Invalid audience.');
+		recipients = membersInAudience(await listRecipients(), preset).map((member) => member.user_id);
+		if (!recipients.length) throw new ValidationError('No members match this audience.');
 	}
 
-	const message = await sendEmail({ subject: cleanSubject, text, userIds: recipients });
+	const message = await sendEmail({
+		subject: draft.subject,
+		text: draft.body,
+		userIds: recipients
+	});
 	return { message_id: message.$id, status: message.status, recipients: recipients.length };
+}
+
+/** Queue a copy of the draft for the fixed preview address. */
+export async function sendEmailPreview(input) {
+	const { subject, body } = validateEmailCopy(input);
+	let targetId;
+	try {
+		[targetId] = await resolveEmailTargets(PREVIEW_EMAIL);
+	} catch (err) {
+		throw sendError(err);
+	}
+	await sendEmail({ subject, text: body, targetIds: [targetId], cc: false });
 }
 
 function serializeMessage(m) {

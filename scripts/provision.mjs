@@ -103,7 +103,8 @@ const SCHEMA = [
 			{ key: 'location', type: 'varchar', size: 128, default: 'Bengaluru' },
 			{ key: 'is_public', type: 'boolean', default: true },
 			{ key: 'is_featured', type: 'boolean', default: false },
-			{ key: 'listed', type: 'boolean', default: false }
+			{ key: 'listed', type: 'boolean', default: false },
+			{ key: 'is_rejected', type: 'boolean', default: false }
 		],
 		indexes: [
 			{ key: 'idx_user', type: 'unique', columns: ['user_id'] },

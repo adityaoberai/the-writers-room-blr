@@ -5,7 +5,7 @@ import { submissionCounts, listRecentSubmissions, serializeSubmission } from './
 import { listProfilesForModeration, getAuthorsForUserIds } from './profiles.js';
 import { listAllFeedback, serializeFeedback } from './feedback.js';
 
-export async function getDashboardData() {
+export async function getDashboardData(profiles = listProfilesForModeration()) {
 	const [
 		usersTotal,
 		active,
@@ -25,7 +25,7 @@ export async function getDashboardData() {
 		countRows(TABLES.profiles),
 		countRows(TABLES.profiles, [Query.equal('is_featured', true)]),
 		submissionCounts(),
-		listProfilesForModeration(),
+		profiles,
 		listRecentSubmissions(100),
 		countRows(TABLES.userBadges),
 		listAllRows(TABLES.users),
@@ -35,18 +35,20 @@ export async function getDashboardData() {
 	// Admin authority is derived from the Auth `admin` label; the `users.role`
 	// column mirrors it and is enough for the dashboard display.
 	const roleByUser = new Map(allUsers.map((u) => [u.$id, u.role]));
-	// Approval queue first: unlisted profiles on top, newest first within each group.
+	// Keep profiles awaiting review at the top, newest first.
 	const members = moderationProfiles
 		.map((m) => ({
 			...m,
 			is_admin: roleByUser.get(m.user_id) === 'admin'
 		}))
 		.sort((a, b) => {
-			if (a.listed !== b.listed) return a.listed ? 1 : -1;
+			const aPending = a.moderation_status === 'pending';
+			const bPending = b.moderation_status === 'pending';
+			if (aPending !== bPending) return aPending ? -1 : 1;
 			return (b.created_at ?? '').localeCompare(a.created_at ?? '');
 		});
-	const listedCount = members.filter((m) => m.profile.is_public && m.listed).length;
-	const unlistedCount = members.filter((m) => !m.listed).length;
+	const listedCount = members.filter((m) => m.listed).length;
+	const pendingCount = members.filter((m) => m.moderation_status === 'pending').length;
 
 	const authors = await getAuthorsForUserIds([
 		...recentSubs.map((s) => s.user_id),
@@ -68,7 +70,7 @@ export async function getDashboardData() {
 		submissionCounts: subCounts,
 		queues: {
 			members,
-			unlisted: unlistedCount,
+			pending: pendingCount,
 			submissions: recentSubs.map((s) =>
 				serializeSubmission(s, { author: authors[s.user_id] ?? null })
 			),

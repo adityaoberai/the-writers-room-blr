@@ -1,22 +1,29 @@
-/**
- * Member profiles and the public directory.
- *
- * Directory-visibility rule: a profile appears in the directory when its owner
- * has kept it public (`is_public`, member-controlled) AND an admin has approved
- * it (`listed`, admin-controlled, defaults to false). New members therefore stay
- * hidden until an admin lists them from the dashboard.
- * Genre/keyword filtering is done in memory because Appwrite cannot index array
- * columns.
- */
+/** Member profiles and the public directory. */
 import { createRow, listAllRows, tryGetRow, updateRow, Query } from './data.js';
-import { TABLES } from '$lib/constants.js';
+import { MEMBER_MODERATION_STATUSES, TABLES } from '$lib/constants.js';
+import { listSubmissionAuthors } from './submissions.js';
 import {
 	cleanString,
 	cleanTagList,
 	cleanLinks,
+	ensureOneOf,
 	requireString,
 	ValidationError
 } from './validation.js';
+
+export function profileModerationStatus(profile) {
+	if (profile?.is_rejected === true) return 'rejected';
+	// The existing approval flag also covers profiles created before rejection was added.
+	return profile?.listed === true ? 'approved' : 'pending';
+}
+
+export function isPublicApprovedProfile(profile) {
+	return !!profile?.is_public && profileModerationStatus(profile) === 'approved';
+}
+
+export function isProfileListed(profile, hasApprovedWriting) {
+	return isPublicApprovedProfile(profile) && hasApprovedWriting;
+}
 
 export function parseLinks(value) {
 	if (!value) return [];
@@ -29,7 +36,7 @@ export function parseLinks(value) {
 }
 
 /** Public view of a profile (safe to expose; links honour the public flag). */
-export function serializeProfile(profile) {
+export function serializeProfile(profile, { listed }) {
 	return {
 		profile_id: profile.$id,
 		user_id: profile.user_id,
@@ -41,7 +48,7 @@ export function serializeProfile(profile) {
 		location: profile.location ?? 'Bengaluru',
 		is_public: !!profile.is_public,
 		is_featured: !!profile.is_featured,
-		listed: profile.listed === true
+		listed
 	};
 }
 
@@ -105,7 +112,7 @@ export async function ensureProfile(userId, displayName = '') {
 		location: 'Bengaluru',
 		is_public: true,
 		is_featured: false,
-		// Hidden from the directory until an admin approves (lists) the profile.
+		// New profiles start in the moderation queue.
 		listed: false
 	});
 }
@@ -161,15 +168,20 @@ export function isProfileComplete(profile) {
 	return hasDisplayName(profile) && bio.length > 0 && genres.length >= 1;
 }
 
+export async function listListedProfiles() {
+	const [profiles, { approved }] = await Promise.all([
+		listAllRows(TABLES.profiles, [Query.equal('is_public', true), Query.equal('listed', true)]),
+		listSubmissionAuthors({ publicOnly: true })
+	]);
+	return profiles.filter((profile) => isProfileListed(profile, approved.has(profile.user_id)));
+}
+
 /**
  * Build the directory listing with optional in-memory filters.
  * Returns `{ members, genres }` where `genres` is the union for filter chips.
  */
 export async function listDirectory({ search = '', genre = '', focus = '' } = {}) {
-	const profiles = await listAllRows(TABLES.profiles, [Query.equal('is_public', true)]);
-
-	// Only admin-approved profiles (`listed === true`) appear in the directory.
-	const visible = profiles.filter((p) => p.listed === true);
+	const visible = await listListedProfiles();
 
 	const genreSet = new Set();
 	for (const p of visible) for (const g of p.genres ?? []) genreSet.add(g);
@@ -210,32 +222,37 @@ export async function listDirectory({ search = '', genre = '', focus = '' } = {}
 	return { members, genres: [...genreSet].sort((a, b) => a.localeCompare(b)) };
 }
 
-export async function listFeaturedProfiles(limit = 3) {
-	const rows = await listAllRows(TABLES.profiles, [
-		Query.equal('is_featured', true),
-		Query.equal('is_public', true)
-	]);
-	return rows.filter((p) => p.listed === true).slice(0, limit);
-}
-
-/** All profiles for the admin moderation table, with their listing state. */
+/** All profiles with their moderation state, directory eligibility and writing activity. */
 export async function listProfilesForModeration() {
-	const profiles = await listAllRows(TABLES.profiles);
-	return profiles.map((p) => ({
-		profile: serializeProfile(p),
-		listed: p.listed === true,
-		complete: isProfileComplete(p),
-		raw_id: p.$id,
-		user_id: p.user_id,
-		created_at: p.$createdAt
-	}));
+	const [profiles, { submitted, approved }] = await Promise.all([
+		listAllRows(TABLES.profiles),
+		listSubmissionAuthors()
+	]);
+	return profiles.map((profile) => {
+		const hasApprovedWriting = approved.has(profile.user_id);
+		const listed = isProfileListed(profile, hasApprovedWriting);
+		return {
+			profile: serializeProfile(profile, { listed }),
+			listed,
+			moderation_status: profileModerationStatus(profile),
+			complete: isProfileComplete(profile),
+			has_submission: submitted.has(profile.user_id),
+			has_approved_writing: hasApprovedWriting,
+			raw_id: profile.$id,
+			user_id: profile.user_id,
+			created_at: profile.$createdAt
+		};
+	});
 }
 
-/** Admin-controlled directory listing: show (true) or hide (false) a profile. */
-export async function setProfileListed(profileId, listed) {
+export async function moderateProfile(profileId, status) {
+	ensureOneOf(status, MEMBER_MODERATION_STATUSES, 'member moderation status');
 	const profile = await getProfileById(profileId);
 	if (!profile) throw Object.assign(new Error('Profile not found.'), { status: 404 });
-	return updateRow(TABLES.profiles, profileId, { listed: !!listed });
+	return updateRow(TABLES.profiles, profileId, {
+		listed: status === 'approved',
+		is_rejected: status === 'rejected'
+	});
 }
 
 export async function setFeatured(profileId, isFeatured) {
