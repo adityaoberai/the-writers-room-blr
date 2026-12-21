@@ -3,9 +3,10 @@ import { getMemberPublicData } from '$lib/server/member.js';
 import {
 	getProfileById,
 	updateProfile,
-	getProfileByUserId,
+	isPublicApprovedProfile,
 	serializeProfile
 } from '$lib/server/profiles.js';
+import { countVisibleSubmissionsByUser } from '$lib/server/submissions.js';
 import { requireUser } from '$lib/server/guards.js';
 import { recomputeBadges } from '$lib/server/rewards.js';
 import { jsonError, readJson } from '$lib/server/respond.js';
@@ -38,10 +39,12 @@ export async function PATCH({ params, locals, request }) {
 			throw error(403, 'You can only edit your own profile.');
 
 		const body = await readJson(request);
-		await updateProfile(locals.user.$id, body);
-		const updated = await getProfileByUserId(locals.user.$id);
+		const updated = await updateProfile(locals.user.$id, body);
 		await recomputeBadges(locals.user.$id);
-		return json({ profile: serializeProfile(updated) });
+		const listed =
+			isPublicApprovedProfile(updated) &&
+			(await countVisibleSubmissionsByUser(updated.user_id)) > 0;
+		return json({ profile: serializeProfile(updated, { listed }) });
 	} catch (err) {
 		return jsonError(err);
 	}

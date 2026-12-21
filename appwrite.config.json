@@ -232,6 +232,13 @@
                     "required": false,
                     "array": false,
                     "default": false
+                },
+                {
+                    "key": "is_rejected",
+                    "type": "boolean",
+                    "required": false,
+                    "array": false,
+                    "default": false
                 }
             ],
             "indexes": [

@@ -20,7 +20,7 @@ export async function GET({ locals }) {
 	}
 }
 
-// POST /api/admin/messages { subject, body, audience: 'selected'|'all', user_ids } -> { message_id, status, recipients }
+// POST /api/admin/messages { subject, body, audience, user_ids } -> { message_id, status, recipients }
 export async function POST({ request, locals }) {
 	try {
 		requireAdmin(locals);

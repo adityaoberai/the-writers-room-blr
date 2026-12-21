@@ -164,11 +164,20 @@ Appwrite TablesDB database `main` with tables: `users`, `profiles`,
 `user_badges`, `feedback`, `site_settings`. Profile photos live in the `profile_photos`
 storage bucket.
 
+Existing deployments need the optional boolean `profiles.is_rejected` column
+(default `false`) before using member moderation. The Appwrite schema and
+provisioning script both define it. Existing profile rows need no backfill.
+
 ## Product decisions
 
-- **Directory visibility:** profiles are public by default but only appear in the
-  directory once the member has shared at least one (non-rejected) submission. Admins
-  can also approve a profile to list it, and feature members/pieces.
+- **Directory visibility:** a member appears in the directory when their profile
+  is public, an admin has approved the profile, and the member has at least one
+  approved or featured piece of writing. Admins can approve, reject or reopen a
+  profile review. Existing approvals are preserved.
+- **Member email audiences:** admins can select individual members or email all
+  members, members outside the public directory, members with incomplete profiles,
+  or approved members who have never submitted writing. Presets exclude
+  suspended accounts.
 - **Submissions:** support both on-site full text and external links.
 - **Rewards:** progression seals only, no points and no redemption. Newcomers earn
   their first seal by completing their profile; further seals track pieces shared,

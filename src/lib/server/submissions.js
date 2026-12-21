@@ -266,13 +266,17 @@ export async function listPublicSubmissionsByUser(userId) {
 	return rows;
 }
 
-/** Whether a member has at least one publicly visible submission (directory gate). */
-export async function userHasVisibleSubmission(userId) {
-	const count = await countRows(TABLES.submissions, [
-		Query.equal('user_id', userId),
-		Query.equal('status', PUBLIC_STATUSES)
-	]);
-	return count > 0;
+/** Authors of submitted and approved writing, across all pages of submissions. */
+export async function listSubmissionAuthors({ publicOnly = false } = {}) {
+	const queries = [Query.select(['$id', 'user_id', 'status'])];
+	if (publicOnly) queries.push(Query.equal('status', PUBLIC_STATUSES));
+	const rows = await listAllRows(TABLES.submissions, queries);
+	return {
+		submitted: new Set(rows.map((row) => row.user_id)),
+		approved: new Set(
+			rows.filter((row) => PUBLIC_STATUSES.includes(row.status)).map((row) => row.user_id)
+		)
+	};
 }
 
 export async function countVisibleSubmissionsByUser(userId) {

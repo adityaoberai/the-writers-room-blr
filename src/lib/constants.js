@@ -24,6 +24,7 @@ export const TABLES = {
 
 export const ROLES = ['member', 'admin'];
 export const USER_STATUSES = ['pending', 'active', 'suspended'];
+export const MEMBER_MODERATION_STATUSES = ['pending', 'approved', 'rejected'];
 
 export const CONTENT_TYPES = [
 	'blog',

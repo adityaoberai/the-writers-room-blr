@@ -5,8 +5,10 @@
 	import FormFeedback from '$lib/components/FormFeedback.svelte';
 	import TableFilters from '$lib/components/TableFilters.svelte';
 	import { formatDate, formatDateTime, toDateTimeLocal } from '$lib/format.js';
+	import { MEMBER_EMAIL_AUDIENCES, membersInAudience } from '$lib/member-audiences.js';
 	import {
 		SUBMISSION_STATUSES,
+		MEMBER_MODERATION_STATUSES,
 		FEEDBACK_CATEGORIES,
 		FEEDBACK_CATEGORY_LABELS
 	} from '$lib/constants.js';
@@ -30,19 +32,25 @@
 	];
 	let tab = $state('overview');
 
-	// Messaging: who the next email goes to. `selected` holds member ids while
-	// the audience is 'selected'; 'all' addresses every non-suspended member.
 	let audience = $state('selected');
 	const selected = new SvelteSet();
 	let recipientFilter = $state('');
+	let messageSubject = $state('');
+	let messageBody = $state('');
+	let sending = $state('');
+	const audienceOptions = $derived(
+		MEMBER_EMAIL_AUDIENCES.map((preset) => ({
+			...preset,
+			members: membersInAudience(data.recipients, preset)
+		}))
+	);
+	const activeAudience = $derived(audienceOptions.find(({ value }) => value === audience));
+	const recipientCount = $derived(activeAudience?.members.length ?? selected.size);
 	const visibleRecipients = $derived.by(() => {
 		const term = recipientFilter.trim().toLowerCase();
-		if (!term) return data.recipients;
-		return data.recipients.filter((r) =>
-			`${r.display_name} ${r.email}`.toLowerCase().includes(term)
-		);
+		const recipients = activeAudience?.members ?? data.recipients;
+		return recipients.filter((r) => `${r.display_name} ${r.email}`.toLowerCase().includes(term));
 	});
-	const allMembersCount = $derived(data.recipients.filter((r) => r.status !== 'suspended').length);
 	function toggleRecipient(id) {
 		if (selected.has(id)) selected.delete(id);
 		else selected.add(id);
@@ -92,8 +100,14 @@
 		values.map((v) => ({ value: v, label: labels[v] ?? v.charAt(0).toUpperCase() + v.slice(1) }));
 
 	let memberSearch = $state('');
-	let memberFilters = $state({ listing: '', profile: '', role: '' });
+	let memberFilters = $state({ moderation: '', listing: '', profile: '', role: '' });
+	const memberStatusLabels = { pending: 'In review', approved: 'Approved', rejected: 'Rejected' };
 	const memberFields = [
+		{
+			key: 'moderation',
+			label: 'Review',
+			options: options(MEMBER_MODERATION_STATUSES, memberStatusLabels)
+		},
 		{
 			key: 'listing',
 			label: 'Listing',
@@ -123,8 +137,9 @@
 	];
 	const filteredMembers = $derived.by(() => {
 		const term = memberSearch.trim().toLowerCase();
-		const { listing, profile, role } = memberFilters;
+		const { moderation, listing, profile, role } = memberFilters;
 		return d.queues.members.filter((m) => {
+			if (moderation && m.moderation_status !== moderation) return false;
 			if (listing === 'listed' && !m.listed) return false;
 			if (listing === 'unlisted' && m.listed) return false;
 			if (listing === 'featured' && !m.profile.is_featured) return false;
@@ -220,7 +235,7 @@
 	noindex={true}
 />
 
-<section class="section">
+<section class="section admin">
 	<div class="container">
 		<header class="page-head">
 			<div>
@@ -290,7 +305,7 @@
 				<div class="card">
 					<h3>At a glance</h3>
 					<ul class="bullets">
-						<li><strong>{d.queues.unlisted}</strong> members awaiting directory approval</li>
+						<li><strong>{d.queues.pending}</strong> members awaiting review</li>
 						<li><strong>{d.submissionCounts.pending}</strong> submissions awaiting approval</li>
 						<li><strong>{d.submissionCounts.rejected}</strong> submissions currently unlisted</li>
 						<li><strong>{d.feedbackCounts.new}</strong> feedback notes awaiting review</li>
@@ -320,8 +335,8 @@
 		{#if tab === 'members'}
 			<h2>Member moderation</h2>
 			<p class="muted">
-				New members stay out of the directory until approved. List to approve someone, unlist to
-				hide them, feature to spotlight them, or grant admin access.
+				The directory shows approved members with a public profile and at least one approved or
+				featured piece of writing.
 			</p>
 			<TableFilters
 				fields={memberFields}
@@ -334,78 +349,120 @@
 				noun="members"
 			/>
 			<div class="table-wrap">
-				<table class="data">
-					<thead>
-						<tr><th>Member</th><th>Profile</th><th>Listed</th><th>Role</th><th>Actions</th></tr>
+				<!-- svelte-ignore a11y_no_redundant_roles (Keep table semantics when rows stack on mobile.) -->
+				<table class="data admin-table" role="table">
+					<thead role="rowgroup">
+						<tr role="row"
+							><th role="columnheader" scope="col">Member</th><th role="columnheader" scope="col"
+								>Profile</th
+							><th role="columnheader" scope="col">Review</th><th role="columnheader" scope="col"
+								>Directory</th
+							><th role="columnheader" scope="col">Role</th><th role="columnheader" scope="col"
+								>Actions</th
+							></tr
+						>
 					</thead>
-					<tbody>
+					<tbody role="rowgroup">
 						{#each filteredMembers as m (m.raw_id)}
-							<tr>
-								<td>
+							<tr role="row">
+								<td role="cell">
 									<a href={`/members/${m.raw_id}`}>{m.profile.display_name || 'Unnamed member'}</a>
 									<div class="muted small">{m.profile.location}</div>
 								</td>
-								<td>
-									{#if m.complete}<span class="pill pill-green">Complete</span>{:else}<span
-											class="pill pill-gray">Incomplete</span
-										>{/if}
-									{#if !m.profile.is_public}<span class="pill pill-red">Private</span>{/if}
-								</td>
-								<td>
-									{#if m.listed}<span class="pill pill-green">Listed</span>{:else}<span
-											class="pill pill-gray">Unlisted</span
-										>{/if}{#if m.profile.is_featured}
-										★{/if}
-								</td>
-								<td>
-									{#if m.is_admin}<span class="pill pill-amber">Admin</span>{:else}<span
-											class="muted">Member</span
-										>{/if}
-								</td>
-								<td class="actions">
-									<form method="POST" action="?/setMemberListed" use:enhance>
-										<input type="hidden" name="profile_id" value={m.raw_id} />
-										<input type="hidden" name="listed" value={m.listed ? 'false' : 'true'} />
-										<button class="btn btn-secondary btn-sm" type="submit"
-											>{m.listed ? 'Unlist' : 'List'}</button
-										>
-									</form>
-									<form method="POST" action="?/featureMember" use:enhance>
-										<input type="hidden" name="profile_id" value={m.raw_id} />
-										<input
-											type="hidden"
-											name="featured"
-											value={m.profile.is_featured ? 'false' : 'true'}
-										/>
-										<button class="btn btn-ghost btn-sm" type="submit"
-											>{m.profile.is_featured ? 'Unfeature' : 'Feature'}</button
-										>
-									</form>
-									<button
-										class="btn btn-ghost btn-sm"
-										type="button"
-										onclick={() => emailMember(m.user_id)}>Email</button
-									>
-									{#if m.user_id !== data.currentUserId}
-										<form method="POST" action="?/setMemberAdmin" use:enhance>
-											<input type="hidden" name="user_id" value={m.user_id} />
+								<td role="cell" data-label="Profile"
+									><div>
+										{#if m.complete}<span class="pill pill-green">Complete</span>{:else}<span
+												class="pill pill-gray">Incomplete</span
+											>{/if}
+										{#if !m.profile.is_public}<span class="pill pill-red">Private</span>{/if}
+									</div></td
+								>
+								<td role="cell" data-label="Review"
+									><div>
+										<span class="pill {statusClass[m.moderation_status]}">
+											{memberStatusLabels[m.moderation_status]}
+										</span>
+									</div></td
+								>
+								<td role="cell" data-label="Directory"
+									><div>
+										{#if m.listed}
+											<span class="pill pill-green">Listed</span>
+										{:else}
+											<span class="pill pill-gray">Unlisted</span>
+											{#if m.moderation_status === 'approved' && !m.has_approved_writing}
+												<div class="muted small">Awaiting approved writing</div>
+											{/if}
+										{/if}
+										{#if m.profile.is_featured}<div class="muted small">Featured</div>{/if}
+									</div></td
+								>
+								<td role="cell" data-label="Role"
+									><div>
+										{#if m.is_admin}<span class="pill pill-amber">Admin</span>{:else}<span
+												class="muted">Member</span
+											>{/if}
+									</div></td
+								>
+								<td role="cell"
+									><div class="actions">
+										<form method="POST" action="?/moderateMember" use:enhance class="actions">
+											<input type="hidden" name="profile_id" value={m.raw_id} />
+											{#if m.moderation_status !== 'approved'}
+												<button class="btn btn-secondary btn-sm" name="status" value="approved"
+													>Approve</button
+												>
+											{/if}
+											{#if m.moderation_status !== 'rejected'}
+												<button class="btn btn-danger btn-sm" name="status" value="rejected"
+													>Reject</button
+												>
+											{/if}
+											{#if m.moderation_status !== 'pending'}
+												<button class="btn btn-ghost btn-sm" name="status" value="pending"
+													>Return to review</button
+												>
+											{/if}
+										</form>
+										<form method="POST" action="?/featureMember" use:enhance>
+											<input type="hidden" name="profile_id" value={m.raw_id} />
 											<input
 												type="hidden"
-												name="make_admin"
-												value={m.is_admin ? 'false' : 'true'}
+												name="featured"
+												value={m.profile.is_featured ? 'false' : 'true'}
 											/>
 											<button class="btn btn-ghost btn-sm" type="submit"
-												>{m.is_admin ? 'Remove admin' : 'Make admin'}</button
+												>{m.profile.is_featured ? 'Unfeature' : 'Feature'}</button
 											>
 										</form>
-									{/if}
-								</td>
+										<button
+											class="btn btn-ghost btn-sm"
+											type="button"
+											onclick={() => emailMember(m.user_id)}>Email</button
+										>
+										{#if m.user_id !== data.currentUserId}
+											<form method="POST" action="?/setMemberAdmin" use:enhance>
+												<input type="hidden" name="user_id" value={m.user_id} />
+												<input
+													type="hidden"
+													name="make_admin"
+													value={m.is_admin ? 'false' : 'true'}
+												/>
+												<button class="btn btn-ghost btn-sm" type="submit"
+													>{m.is_admin ? 'Remove admin' : 'Make admin'}</button
+												>
+											</form>
+										{/if}
+									</div></td
+								>
 							</tr>
 						{/each}
 						{#if !d.queues.members.length}
-							<tr><td colspan="5" class="muted">No members yet.</td></tr>
+							<tr role="row"><td role="cell" colspan="6" class="muted">No members yet.</td></tr>
 						{:else if !filteredMembers.length}
-							<tr><td colspan="5" class="muted">No members match these filters.</td></tr>
+							<tr role="row"
+								><td role="cell" colspan="6" class="muted">No members match these filters.</td></tr
+							>
 						{/if}
 					</tbody>
 				</table>
@@ -431,48 +488,64 @@
 					noun="submissions"
 				/>
 				<div class="table-wrap">
-					<table class="data">
-						<thead>
-							<tr><th>Title</th><th>Author</th><th>Type</th><th>Status</th><th></th></tr>
+					<!-- svelte-ignore a11y_no_redundant_roles (Keep table semantics when rows stack on mobile.) -->
+					<table class="data admin-table" role="table">
+						<thead role="rowgroup">
+							<tr role="row"
+								><th role="columnheader" scope="col">Title</th><th role="columnheader" scope="col"
+									>Author</th
+								><th role="columnheader" scope="col">Type</th><th role="columnheader" scope="col"
+									>Status</th
+								><th role="columnheader" scope="col"></th></tr
+							>
 						</thead>
-						<tbody>
+						<tbody role="rowgroup">
 							{#each filteredSubmissions as s (s.id)}
 								{@const isPublic = s.status === 'approved' || s.status === 'featured'}
-								<tr>
-									<td><a href={`/writing/${s.id}`}>{s.title}</a></td>
-									<td>{s.author?.display_name ?? 'Unknown'}</td>
-									<td>{s.content_type_label}</td>
-									<td
-										><span class="pill {statusClass[s.status] ?? 'pill-gray'}">{s.status}</span></td
+								<tr role="row">
+									<td role="cell"><a href={`/writing/${s.id}`}>{s.title}</a></td>
+									<td role="cell" data-label="Author"
+										><div>{s.author?.display_name ?? 'Unknown'}</div></td
 									>
-									<td class="actions">
-										{#if isPublic}
-											<form method="POST" action="?/moderateSubmission" use:enhance>
-												<input type="hidden" name="id" value={s.id} />
-												<input type="hidden" name="status" value="rejected" />
-												<button class="btn btn-secondary btn-sm" type="submit">Unlist</button>
-											</form>
-										{:else}
-											<form method="POST" action="?/moderateSubmission" use:enhance>
-												<input type="hidden" name="id" value={s.id} />
-												<input type="hidden" name="status" value="approved" />
-												<button class="btn btn-secondary btn-sm" type="submit"
-													>{s.status === 'pending' ? 'Approve' : 'List'}</button
-												>
-											</form>
-											{#if s.status === 'pending'}
+									<td role="cell" data-label="Type"><div>{s.content_type_label}</div></td>
+									<td role="cell" data-label="Status"
+										><div>
+											<span class="pill {statusClass[s.status] ?? 'pill-gray'}">{s.status}</span>
+										</div></td
+									>
+									<td role="cell"
+										><div class="actions">
+											{#if isPublic}
 												<form method="POST" action="?/moderateSubmission" use:enhance>
 													<input type="hidden" name="id" value={s.id} />
 													<input type="hidden" name="status" value="rejected" />
-													<button class="btn btn-ghost btn-sm" type="submit">Reject</button>
+													<button class="btn btn-secondary btn-sm" type="submit">Unlist</button>
 												</form>
+											{:else}
+												<form method="POST" action="?/moderateSubmission" use:enhance>
+													<input type="hidden" name="id" value={s.id} />
+													<input type="hidden" name="status" value="approved" />
+													<button class="btn btn-secondary btn-sm" type="submit"
+														>{s.status === 'pending' ? 'Approve' : 'List'}</button
+													>
+												</form>
+												{#if s.status === 'pending'}
+													<form method="POST" action="?/moderateSubmission" use:enhance>
+														<input type="hidden" name="id" value={s.id} />
+														<input type="hidden" name="status" value="rejected" />
+														<button class="btn btn-ghost btn-sm" type="submit">Reject</button>
+													</form>
+												{/if}
 											{/if}
-										{/if}
-									</td>
+										</div></td
+									>
 								</tr>
 							{/each}
 							{#if !filteredSubmissions.length}
-								<tr><td colspan="5" class="muted">No submissions match these filters.</td></tr>
+								<tr role="row"
+									><td role="cell" colspan="5" class="muted">No submissions match these filters.</td
+									></tr
+								>
 							{/if}
 						</tbody>
 					</table>
@@ -497,33 +570,50 @@
 				noun="pieces"
 			/>
 			<div class="table-wrap">
-				<table class="data">
-					<thead><tr><th>Title</th><th>Author</th><th>Status</th><th></th></tr></thead>
-					<tbody>
+				<!-- svelte-ignore a11y_no_redundant_roles (Keep table semantics when rows stack on mobile.) -->
+				<table class="data admin-table" role="table">
+					<thead role="rowgroup"
+						><tr role="row"
+							><th role="columnheader" scope="col">Title</th><th role="columnheader" scope="col"
+								>Author</th
+							><th role="columnheader" scope="col">Status</th><th role="columnheader" scope="col"
+							></th></tr
+						></thead
+					>
+					<tbody role="rowgroup">
 						{#each filteredApproved as s (s.id)}
-							<tr>
-								<td><a href={`/writing/${s.id}`}>{s.title}</a></td>
-								<td>{s.author?.display_name ?? '-'}</td>
-								<td><span class="pill {statusClass[s.status]}">{s.status}</span></td>
-								<td>
-									<form method="POST" action="?/featureSubmission" use:enhance>
-										<input type="hidden" name="id" value={s.id} />
-										<input
-											type="hidden"
-											name="featured"
-											value={s.status === 'featured' ? 'false' : 'true'}
-										/>
-										<button class="btn btn-secondary btn-sm" type="submit"
-											>{s.status === 'featured' ? 'Unfeature' : 'Feature'}</button
-										>
-									</form>
-								</td>
+							<tr role="row">
+								<td role="cell"><a href={`/writing/${s.id}`}>{s.title}</a></td>
+								<td role="cell" data-label="Author"><div>{s.author?.display_name ?? '-'}</div></td>
+								<td role="cell" data-label="Status"
+									><div><span class="pill {statusClass[s.status]}">{s.status}</span></div></td
+								>
+								<td role="cell"
+									><div class="actions">
+										<form method="POST" action="?/featureSubmission" use:enhance>
+											<input type="hidden" name="id" value={s.id} />
+											<input
+												type="hidden"
+												name="featured"
+												value={s.status === 'featured' ? 'false' : 'true'}
+											/>
+											<button class="btn btn-secondary btn-sm" type="submit"
+												>{s.status === 'featured' ? 'Unfeature' : 'Feature'}</button
+											>
+										</form>
+									</div></td
+								>
 							</tr>
 						{/each}
 						{#if !data.approvedSubmissions.length}
-							<tr><td colspan="4" class="muted">No approved submissions yet.</td></tr>
+							<tr role="row"
+								><td role="cell" colspan="4" class="muted">No approved submissions yet.</td></tr
+							>
 						{:else if !filteredApproved.length}
-							<tr><td colspan="4" class="muted">No writing matches these filters.</td></tr>
+							<tr role="row"
+								><td role="cell" colspan="4" class="muted">No writing matches these filters.</td
+								></tr
+							>
 						{/if}
 					</tbody>
 				</table>
@@ -553,69 +643,88 @@
 					noun="notes"
 				/>
 				<div class="table-wrap">
-					<table class="data">
-						<thead>
+					<!-- svelte-ignore a11y_no_redundant_roles (Keep table semantics when rows stack on mobile.) -->
+					<table class="data admin-table" role="table">
+						<thead role="rowgroup">
 							<tr
-								><th>Received</th><th>From</th><th>About</th><th>Note</th><th>Status</th><th
-								></th></tr
+								><th role="columnheader" scope="col">Received</th><th
+									role="columnheader"
+									scope="col">From</th
+								><th role="columnheader" scope="col">About</th><th role="columnheader" scope="col"
+									>Note</th
+								><th role="columnheader" scope="col">Status</th><th></th></tr
 							>
 						</thead>
-						<tbody>
+						<tbody role="rowgroup">
 							{#each filteredFeedback as f (f.id)}
-								<tr>
-									<td class="small">{formatDate(f.created_at)}</td>
-									<td>
-										{#if f.author}
-											<a href={`/members/${f.author.profile_id}`}>{f.author.display_name}</a>
-										{:else}
-											<span class="muted">Unknown</span>
-										{/if}
-										{#if f.email}<div class="muted small">{f.email}</div>{/if}
-									</td>
-									<td><span class="pill pill-gray">{f.category_label}</span></td>
-									<td class="fb-note">
-										{f.message}
-										{#if f.page}<div class="muted small">Where: {f.page}</div>{/if}
-										{#if f.attachment_url}
-											<div class="small">
-												<a href={f.attachment_url} target="_blank" rel="noopener noreferrer"
-													>View attachment ↗</a
-												>
-											</div>
-										{/if}
-									</td>
-									<td
-										><span class="pill {feedbackStatusClass[f.status] ?? 'pill-gray'}"
-											>{f.status}</span
-										></td
+								<tr role="row">
+									<td role="cell" class="small">{formatDate(f.created_at)}</td>
+									<td role="cell" data-label="From"
+										><div>
+											{#if f.author}
+												<a href={`/members/${f.author.profile_id}`}>{f.author.display_name}</a>
+											{:else}
+												<span class="muted">Unknown</span>
+											{/if}
+											{#if f.email}<div class="muted small">{f.email}</div>{/if}
+										</div></td
 									>
-									<td class="actions">
-										{#if f.status === 'new'}
-											<form method="POST" action="?/setFeedbackStatus" use:enhance>
-												<input type="hidden" name="id" value={f.id} />
-												<input type="hidden" name="status" value="reviewed" />
-												<button class="btn btn-secondary btn-sm" type="submit">Mark reviewed</button
-												>
-											</form>
-										{/if}
-										{#if f.status !== 'resolved'}
-											<form method="POST" action="?/setFeedbackStatus" use:enhance>
-												<input type="hidden" name="id" value={f.id} />
-												<input type="hidden" name="status" value="resolved" />
-												<button class="btn btn-ghost btn-sm" type="submit">Resolve</button>
-											</form>
-										{:else}
-											<form method="POST" action="?/setFeedbackStatus" use:enhance>
-												<input type="hidden" name="id" value={f.id} />
-												<input type="hidden" name="status" value="new" />
-												<button class="btn btn-ghost btn-sm" type="submit">Reopen</button>
-											</form>
-										{/if}
-									</td>
+									<td role="cell" data-label="About"
+										><div><span class="pill pill-gray">{f.category_label}</span></div></td
+									>
+									<td role="cell" data-label="Note" class="fb-note"
+										><div>
+											{f.message}
+											{#if f.page}<div class="muted small">Where: {f.page}</div>{/if}
+											{#if f.attachment_url}
+												<div class="small">
+													<a href={f.attachment_url} target="_blank" rel="noopener noreferrer"
+														>View attachment ↗</a
+													>
+												</div>
+											{/if}
+										</div></td
+									>
+									<td role="cell" data-label="Status"
+										><div>
+											<span class="pill {feedbackStatusClass[f.status] ?? 'pill-gray'}"
+												>{f.status}</span
+											>
+										</div></td
+									>
+									<td role="cell"
+										><div class="actions">
+											{#if f.status === 'new'}
+												<form method="POST" action="?/setFeedbackStatus" use:enhance>
+													<input type="hidden" name="id" value={f.id} />
+													<input type="hidden" name="status" value="reviewed" />
+													<button class="btn btn-secondary btn-sm" type="submit"
+														>Mark reviewed</button
+													>
+												</form>
+											{/if}
+											{#if f.status !== 'resolved'}
+												<form method="POST" action="?/setFeedbackStatus" use:enhance>
+													<input type="hidden" name="id" value={f.id} />
+													<input type="hidden" name="status" value="resolved" />
+													<button class="btn btn-ghost btn-sm" type="submit">Resolve</button>
+												</form>
+											{:else}
+												<form method="POST" action="?/setFeedbackStatus" use:enhance>
+													<input type="hidden" name="id" value={f.id} />
+													<input type="hidden" name="status" value="new" />
+													<button class="btn btn-ghost btn-sm" type="submit">Reopen</button>
+												</form>
+											{/if}
+										</div></td
+									>
 								</tr>
 							{/each}
 							{#if !filteredFeedback.length}
-								<tr><td colspan="6" class="muted">No feedback matches these filters.</td></tr>
+								<tr role="row"
+									><td role="cell" colspan="6" class="muted">No feedback matches these filters.</td
+									></tr
+								>
 							{/if}
 						</tbody>
 					</table>
@@ -629,71 +738,52 @@
 		{#if tab === 'messages'}
 			<h2>Messages</h2>
 			<p class="muted">
-				Email members through Appwrite Messaging. Replies go to {data.messaging.replyTo}, and {data
-					.messaging.cc} is copied on every email.
+				Replies go to {data.messaging.replyTo}. Member emails copy {data.messaging.cc}.
 			</p>
-			<div class="grid grid-2 msg-grid">
-				<form
-					method="POST"
-					action="?/sendMessage"
-					class="card stack"
-					use:enhance={({ cancel }) => {
-						if (
-							audience === 'all' &&
-							!confirm(`Send this email to all ${allMembersCount} members?`)
-						) {
-							cancel();
-							return;
+			<form
+				method="POST"
+				action="?/sendMessage"
+				class="grid grid-2 msg-grid"
+				use:enhance={({ action, cancel }) => {
+					const preview = action.searchParams.has('/sendMessagePreview');
+					if (
+						sending ||
+						(!preview &&
+							activeAudience &&
+							!confirm(
+								`Send this email to ${recipientCount} members in “${activeAudience.label}”?`
+							))
+					) {
+						cancel();
+						return;
+					}
+					sending = preview ? 'preview' : 'members';
+					return async ({ result, update }) => {
+						try {
+							await update({ reset: false });
+							if (!preview && result.type === 'success') {
+								messageSubject = '';
+								messageBody = '';
+								selected.clear();
+							}
+						} finally {
+							sending = '';
 						}
-						return async ({ result, update }) => {
-							await update({ reset: result.type === 'success' });
-							if (result.type === 'success') selected.clear();
-						};
-					}}
-				>
-					<h3>Compose</h3>
-					<fieldset class="audience">
-						<legend>Send to</legend>
-						<label class="radio">
-							<input type="radio" name="audience" value="selected" bind:group={audience} />
-							Selected members ({selected.size})
-						</label>
-						<label class="radio">
-							<input type="radio" name="audience" value="all" bind:group={audience} />
-							All members ({allMembersCount})
-						</label>
-					</fieldset>
-					{#if audience === 'selected'}
-						{#each [...selected] as id (id)}
-							<input type="hidden" name="user_id" value={id} />
+					};
+				}}
+			>
+				<div class="card msg-audience">
+					<label for="msg-audience">Send to</label>
+					<select id="msg-audience" name="audience" bind:value={audience}>
+						<option value="selected">Selected members ({selected.size})</option>
+						{#each audienceOptions as preset (preset.value)}
+							<option value={preset.value}>{preset.label} ({preset.members.length})</option>
 						{/each}
-					{/if}
-					<div class="field">
-						<label for="msg-subject">Subject</label>
-						<input id="msg-subject" name="subject" type="text" required maxlength="200" />
-					</div>
-					<div class="field">
-						<label for="msg-body">Message</label>
-						<textarea id="msg-body" name="body" rows="8" required maxlength="10000"></textarea>
-						<p class="hint">
-							Plain text. Blank lines start a new paragraph; web addresses become links.
-						</p>
-					</div>
-					<button
-						class="btn btn-primary btn-sm"
-						type="submit"
-						disabled={audience === 'selected' && selected.size === 0}
-					>
-						{#if audience === 'all'}
-							Send to all {allMembersCount} members
-						{:else}
-							Send to {selected.size} member{selected.size === 1 ? '' : 's'}
-						{/if}
-					</button>
-				</form>
+					</select>
+				</div>
 
 				<div class="card recipients">
-					<h3>Members</h3>
+					<h3>{audience === 'selected' ? 'Choose members' : 'Audience preview'}</h3>
 					<div class="field">
 						<label for="msg-filter">Find</label>
 						<input
@@ -703,34 +793,103 @@
 							bind:value={recipientFilter}
 						/>
 					</div>
-					<div class="btns">
-						<button class="btn btn-secondary btn-sm" type="button" onclick={selectVisible}
-							>Select shown</button
-						>
-						<button class="btn btn-ghost btn-sm" type="button" onclick={() => selected.clear()}
-							>Clear</button
-						>
-					</div>
+					{#if audience === 'selected'}
+						<div class="actions">
+							<button
+								class="btn btn-secondary btn-sm"
+								type="button"
+								onclick={selectVisible}
+								disabled={!visibleRecipients.length}>Select shown</button
+							>
+							<button
+								class="btn btn-ghost btn-sm"
+								type="button"
+								onclick={() => selected.clear()}
+								disabled={!selected.size}>Clear selection</button
+							>
+						</div>
+					{/if}
 					<ul class="recipient-list">
 						{#each visibleRecipients as r (r.user_id)}
 							<li>
-								<label class="recipient">
-									<input
-										type="checkbox"
-										checked={selected.has(r.user_id)}
-										onchange={() => toggleRecipient(r.user_id)}
-									/>
+								{#snippet recipientDetails()}
 									<span class="recipient-name">{r.display_name || 'Unnamed member'}</span>
 									<span class="muted small">{r.email}</span>
 									{#if r.status === 'suspended'}<span class="pill pill-red">Suspended</span>{/if}
 									{#if r.role === 'admin'}<span class="pill pill-amber">Admin</span>{/if}
-								</label>
+								{/snippet}
+								{#if audience === 'selected'}
+									<label class="recipient">
+										<input
+											type="checkbox"
+											checked={selected.has(r.user_id)}
+											onchange={() => toggleRecipient(r.user_id)}
+										/>
+										{@render recipientDetails()}
+									</label>
+								{:else}
+									<div class="recipient">{@render recipientDetails()}</div>
+								{/if}
 							</li>
 						{/each}
 						{#if !visibleRecipients.length}<li class="muted">No members match.</li>{/if}
 					</ul>
 				</div>
-			</div>
+
+				<div class="card stack msg-compose">
+					<h3>Compose</h3>
+					{#if audience === 'selected'}
+						{#each [...selected] as id (id)}
+							<input type="hidden" name="user_id" value={id} />
+						{/each}
+					{/if}
+					<div class="field">
+						<label for="msg-subject">Subject</label>
+						<input
+							id="msg-subject"
+							name="subject"
+							type="text"
+							required
+							maxlength="200"
+							bind:value={messageSubject}
+						/>
+					</div>
+					<div class="field">
+						<label for="msg-body">Message</label>
+						<textarea
+							id="msg-body"
+							name="body"
+							rows="8"
+							required
+							maxlength="10000"
+							bind:value={messageBody}></textarea>
+						<p class="hint">Use blank lines for new paragraphs. Web addresses become links.</p>
+					</div>
+					<div class="actions">
+						<button
+							class="btn btn-primary btn-sm"
+							type="submit"
+							disabled={!!sending || !recipientCount}
+						>
+							{sending === 'members'
+								? 'Sending…'
+								: `Send to ${recipientCount} member${recipientCount === 1 ? '' : 's'}`}
+						</button>
+						<button
+							class="btn btn-secondary btn-sm"
+							type="submit"
+							formaction="?/sendMessagePreview"
+							aria-describedby="msg-preview-recipient"
+							disabled={!!sending}
+						>
+							{sending === 'preview' ? 'Sending preview…' : 'Send preview'}
+						</button>
+					</div>
+					<p id="msg-preview-recipient" class="muted small">
+						Preview goes to {data.messaging.previewTo}.
+					</p>
+				</div>
+			</form>
 
 			<h3 class="msg-section">Welcome email</h3>
 			<p class="muted">
@@ -769,28 +928,37 @@
 			<h3 class="msg-section">Recent emails</h3>
 			{#if data.recentMessages.length}
 				<div class="table-wrap">
-					<table class="data">
-						<thead>
+					<!-- svelte-ignore a11y_no_redundant_roles (Keep table semantics when rows stack on mobile.) -->
+					<table class="data admin-table" role="table">
+						<thead role="rowgroup">
 							<tr
-								><th>Sent</th><th>Subject</th><th>Recipients</th><th>Status</th><th>Delivered</th
-								></tr
+								><th role="columnheader" scope="col">Sent</th><th role="columnheader" scope="col"
+									>Subject</th
+								><th role="columnheader" scope="col">Recipients</th><th
+									role="columnheader"
+									scope="col">Status</th
+								><th role="columnheader" scope="col">Delivered</th></tr
 							>
 						</thead>
-						<tbody>
+						<tbody role="rowgroup">
 							{#each data.recentMessages as m (m.id)}
-								<tr>
-									<td class="small">{formatDateTime(m.created_at)}</td>
-									<td>{m.subject}</td>
-									<td>{m.recipients}</td>
-									<td>
-										<span class="pill {messageStatusClass[m.status] ?? 'pill-gray'}"
-											>{m.status}</span
-										>
-										{#if m.delivery_errors.length}
-											<div class="muted small msg-errors">{m.delivery_errors.join('; ')}</div>
-										{/if}
-									</td>
-									<td>{m.delivered_total}</td>
+								<tr role="row">
+									<td role="cell" data-label="Sent" class="small"
+										><div>{formatDateTime(m.created_at)}</div></td
+									>
+									<td role="cell" class="email-subject">{m.subject}</td>
+									<td role="cell" data-label="Recipients"><div>{m.recipients}</div></td>
+									<td role="cell" data-label="Status"
+										><div>
+											<span class="pill {messageStatusClass[m.status] ?? 'pill-gray'}"
+												>{m.status}</span
+											>
+											{#if m.delivery_errors.length}
+												<div class="muted small msg-errors">{m.delivery_errors.join('; ')}</div>
+											{/if}
+										</div></td
+									>
+									<td role="cell" data-label="Delivered"><div>{m.delivered_total}</div></td>
 								</tr>
 							{/each}
 						</tbody>
@@ -1053,7 +1221,7 @@
 	}
 	.metrics {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
 		gap: 1rem;
 	}
 	.metric {
@@ -1103,32 +1271,6 @@
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 	}
-	.mod-row {
-		display: flex;
-		gap: 1.25rem;
-		justify-content: space-between;
-		flex-wrap: wrap;
-	}
-	.mod-main {
-		flex: 1;
-		min-width: 0;
-	}
-	.mod-top {
-		display: flex;
-		gap: 0.6rem;
-		align-items: center;
-		flex-wrap: wrap;
-	}
-	.mod-actions {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		min-width: 220px;
-	}
-	.mod-actions .btns {
-		display: flex;
-		gap: 0.4rem;
-	}
 	.setting label {
 		margin-bottom: 0.4rem;
 	}
@@ -1158,6 +1300,8 @@
 	}
 	.event-list li {
 		display: flex;
+		flex-wrap: wrap;
+		overflow-wrap: anywhere;
 		justify-content: space-between;
 		align-items: center;
 		gap: 1rem;
@@ -1170,6 +1314,7 @@
 	}
 	.event-list .btns {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 0.4rem;
 		align-items: center;
 	}
@@ -1187,40 +1332,40 @@
 		text-decoration: underline;
 	}
 	.msg-grid {
+		grid-template-areas:
+			'audience recipients'
+			'compose recipients';
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 		align-items: start;
 	}
-	.audience {
-		border: 0;
-		padding: 0;
-		margin: 0;
-		display: flex;
-		gap: 1.2rem;
-		flex-wrap: wrap;
+	.msg-audience {
+		grid-area: audience;
 	}
-	.audience legend {
-		font-weight: 700;
-		font-size: 0.72rem;
-		text-transform: uppercase;
-		letter-spacing: 0.14em;
-		padding: 0;
-		margin-bottom: 0.4rem;
+	.msg-compose {
+		grid-area: compose;
 	}
-	.radio,
+	.recipients {
+		grid-area: recipients;
+	}
 	.recipient {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 0.5rem;
 		margin: 0;
+		padding: 0.4rem 0;
+		border-bottom: 1px solid var(--hairline);
 		font-weight: 400;
 		font-size: 0.95rem;
 		text-transform: none;
 		letter-spacing: 0;
+		overflow-wrap: anywhere;
+	}
+	label.recipient {
 		cursor: pointer;
 	}
-	.recipient {
-		flex-wrap: wrap;
-		padding: 0.4rem 0;
-		border-bottom: 1px solid var(--hairline);
+	.recipient input {
+		flex-shrink: 0;
 	}
 	.recipient-name {
 		font-weight: 600;
@@ -1232,16 +1377,94 @@
 		max-height: 440px;
 		overflow-y: auto;
 	}
-	.recipients .btns {
-		display: flex;
-		gap: 0.4rem;
-		flex-wrap: wrap;
-	}
 	.msg-section {
 		margin-top: 2rem;
+	}
+	.admin {
+		overflow-wrap: anywhere;
+	}
+	.admin :global(.grid-2:not(.msg-grid)) {
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+	}
+	.admin input[type='datetime-local'] {
+		min-width: 0;
+		max-width: 100%;
+	}
+	.admin-table td {
+		overflow-wrap: anywhere;
 	}
 	.msg-errors {
 		max-width: 320px;
 		overflow-wrap: anywhere;
+	}
+	@media (max-width: 720px) {
+		.tabs {
+			display: grid;
+			grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+		}
+		.tab {
+			padding-inline: 0.45rem;
+			text-align: left;
+		}
+		.table-wrap {
+			overflow: visible;
+		}
+		.admin-table,
+		.admin-table tbody {
+			display: block;
+			min-width: 0;
+		}
+		.admin-table thead {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+		}
+		.admin-table tbody tr {
+			display: flex;
+			flex-direction: column;
+			padding: 0.75rem;
+			gap: 0.55rem;
+		}
+		.admin-table tbody tr:nth-child(even) {
+			background: var(--paper-shade);
+		}
+		.admin-table tbody tr + tr {
+			border-top: 1px solid var(--rule);
+		}
+		.admin-table td {
+			display: block;
+			padding: 0;
+			border: 0;
+			min-width: 0;
+		}
+		.admin-table td[data-label] {
+			display: grid;
+			grid-template-columns: 6rem minmax(0, 1fr);
+			align-items: baseline;
+			gap: 0.4rem;
+		}
+		.admin-table td[data-label]::before {
+			content: attr(data-label) / '';
+			font-size: 0.72rem;
+			font-weight: 700;
+			color: var(--muted);
+		}
+		.admin-table td:has(.actions) {
+			padding-top: 0.35rem;
+		}
+		.admin-table .email-subject {
+			order: -1;
+			font-weight: 700;
+		}
+		.msg-grid {
+			grid-template-areas: 'audience' 'recipients' 'compose';
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.recipient-list {
+			max-height: 15rem;
+		}
 	}
 </style>
